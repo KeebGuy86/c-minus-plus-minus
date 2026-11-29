@@ -34,7 +34,6 @@ int main(int argc, char* argv[]) {
         string source = buffer.str();
         file.close();
 
-
         // Stage 1: the lexer turns the text into a list of tokens.
         Lexer lexer(source);
         vector<Token> tokens;
@@ -47,20 +46,42 @@ int main(int argc, char* argv[]) {
         }
 
         // Stage 2: the parser turns the tokens into a tree.
-        // If the program has a syntax error, the parser throws, and we print it.
         try {
             Parser parser(tokens);
             auto program = parser.parseProgram();
             program->print(0);
+
             // Stage 3: the code generator turns the tree into assembly text,
             // and we save it next to the input file with the extension .asm
             try {
                 CodeGen gen;
                 string asmText = gen.generate(*program);
-                string outPath = filesystem::path(inputFile).replace_extension(".asm").string();
-                ofstream outFile(outPath);
+                string asmPath = filesystem::path(inputFile).replace_extension(".asm").string();
+                ofstream outFile(asmPath);
                 outFile << asmText;
-                cout << "Wrote " << outPath << "\n";
+                outFile.close();
+                cout << "Wrote " << asmPath << "\n";
+
+                // Automatically assemble and link using bundled local tools
+                string objPath = filesystem::path(inputFile).replace_extension(".obj").string();
+                string exePath = filesystem::path(inputFile).replace_extension(".exe").string();
+
+                // 1. Run bundled NASM to assemble .asm into a .obj
+                string nasmCmd = "tools\\nasm.exe -f win64 " + asmPath + " -o " + objPath;
+                cout << "Running: " << nasmCmd << "\n";
+                if (system(nasmCmd.c_str()) != 0) {
+                    cout << "Error: NASM assembly failed.\n";
+                } else {
+                    // 2. Run bundled GCC/Linker to turn .obj into a standalone .exe
+                    string gccCmd = "tools\\gcc.exe " + objPath + " -o " + exePath;
+                    cout << "Running: " << gccCmd << "\n";
+                    if (system(gccCmd.c_str()) != 0) {
+                        cout << "Error: Linking failed.\n";
+                    } else {
+                        cout << "Successfully compiled to " << exePath << " !\n";
+                    }
+                }
+
             } catch (const exception& e) {
                 cout << "Code generation error: " << e.what() << "\n";
             }
