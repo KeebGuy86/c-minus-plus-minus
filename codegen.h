@@ -472,11 +472,63 @@ private:
             body << "    mov dword [rbp-" << subject << "], eax      ; the value being switched on\n";
         }
 
-        if (!stmt.cases.empty()) {
-            throw std::runtime_error("case and default are not supported yet");
-        }
+        std::string defaultLabel = end;         // with no 'default', "nothing matched" just leaves the switch
+        std::vector<std::string> bodyLabels;
+        for (const auto& c : stmt.cases) {
+            auto* clause = dynamic_cast<const CaseClause*>(c.get());
+            if (!clause) throw std::runtime_error("this is not a case");
+            std::string label = newLabel();         // the start of this case's body
+            bodyLabels.push_back(label);
 
+            if (clause->isDefault) {
+                defaultLabel = label;
+                continue;
+            }
+            for (const auto& value : clause->labels) {
+                genCase(type, subject, *value, label);
+            }
+        }
+        body << "    jmp " << defaultLabel << "      ; nothing matched\n";
+
+        for (size_t i = 0; i < stmt.cases.size(); i++) {
+            auto* clause = dynamic_cast<const CaseClause*>(stmt.cases[i].get());
+            body << bodyLabels[i] << ":\n";
+            genStatement(*clause->body);
+            body << "    jmp " << end << "      ; no fall-through into the next case\n";
+        }
         body << end << ":\n";
+    }
+
+    void genCase(const std::string& type, int subject, const Node& label, const std::string& target) {
+        std::string labelType = exprType(label);
+        if (type == "string") {
+            if (labelType != "string"){
+                throw std::runtime_error("a case label in a switch on text must be a text");
+            }
+            genStringAddress(label);
+            body << "    mov rdx, rax\n";
+            body << "    mov rcx, qword [rbp-" << subject << "]      ; the text being switched on\n";
+            body << "    call strcmp                ; EAX = 0 when the two are equal\n";
+            body << "    cmp eax, 0\n";
+            body << "    je " << target << "\n";
+        } else if (type == "deci") {
+            if (labelType == "string") {
+                throw std::runtime_error("a case label in a switch on a decimal must be a number");
+            }
+            genDeci(*&label);
+            std::string skip = newLabel();
+            body << "    comisd xmm0, qword [rbp-" << subject << "]\n";
+            body << "    jp " << skip << "      ; not comparable (NaN): never a match\n";
+            body << "    je " << target << "\n";
+            body << skip << ":\n";
+        } else {
+            if (labelType == "string" || labelType == "deci") {
+                throw std::runtime_error("a case label must be a whole number or a character");
+            }
+            genExpr(label);
+            body << "    cmp eax, dword [rbp-" << subject << "]\n";
+            body << "    je " << target << "\n";
+        }
     }
 
     // if (condition) { ... } else { ... }
