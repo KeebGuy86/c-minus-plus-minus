@@ -3,6 +3,7 @@
 #include <sstream>
 #include <vector>
 #include <filesystem>
+#include <windows.h>
 #include "codegen.h"
 #include "token.h"
 #include "lexer.h"
@@ -10,6 +11,24 @@
 #include "ast.h"
 
 using namespace std;
+
+// Helper to convert paths with spaces/apostrophes into short paths for GCC/NASM
+string getShortPath(const string& longPath) {
+    filesystem::path p(longPath);
+    filesystem::path parent = p.parent_path();
+    filesystem::path filename = p.filename();
+
+    if (parent.empty()) return longPath;
+
+    // Convert the parent directory to its short path (e.g. SAAD~1)
+    wstring wParent = parent.wstring();
+    wchar_t shortBuffer[MAX_PATH];
+    DWORD result = GetShortPathNameW(wParent.c_str(), shortBuffer, MAX_PATH);
+    if (result > 0 && result < MAX_PATH) {
+        return (filesystem::path(shortBuffer) / filename).string();
+    }
+    return longPath; // Fallback if parent conversion fails
+}
 
 int main(int argc, char* argv[]) {
 
@@ -62,18 +81,23 @@ int main(int argc, char* argv[]) {
                 outFile.close();
                 cout << "Wrote " << asmPath << "\n";
 
-                // Automatically assemble and link using bundled local tools
-                string objPath = filesystem::path(inputFile).replace_extension(".obj").string();
-                string exePath = filesystem::path(inputFile).replace_extension(".exe").string();
+                // Get directories and convert to short paths to avoid MinGW space/apostrophe bugs
+                filesystem::path exeDir = filesystem::path(argv[0]).parent_path();
+                string nasmExe = getShortPath((exeDir / "tools" / "bin" / "nasm.exe").string());
+                string gccExe = getShortPath((exeDir / "tools" / "bin" / "gcc.exe").string());
 
-                // 1. Run bundled NASM to assemble .asm into a .obj
-                string nasmCmd = "tools\\nasm.exe -f win64 " + asmPath + " -o " + objPath;
+                string objPath = getShortPath(filesystem::path(inputFile).replace_extension(".obj").string());
+                string exePath = getShortPath(filesystem::path(inputFile).replace_extension(".exe").string());
+                string cleanAsmPath = getShortPath(asmPath);
+
+                // 1. Run bundled NASM
+                string nasmCmd = "\"\"" + nasmExe + "\" -f win64 \"" + cleanAsmPath + "\" -o \"" + objPath + "\"\"";
                 cout << "Running: " << nasmCmd << "\n";
                 if (system(nasmCmd.c_str()) != 0) {
                     cout << "Error: NASM assembly failed.\n";
                 } else {
-                    // 2. Run bundled GCC/Linker to turn .obj into a standalone .exe
-                    string gccCmd = "tools\\gcc.exe " + objPath + " -o " + exePath;
+                    // 2. Run bundled GCC/Linker
+                    string gccCmd = "\"\"" + gccExe + "\" \"" + objPath + "\" -o \"" + exePath + "\"\"";
                     cout << "Running: " << gccCmd << "\n";
                     if (system(gccCmd.c_str()) != 0) {
                         cout << "Error: Linking failed.\n";
