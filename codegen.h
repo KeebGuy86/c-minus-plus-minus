@@ -65,6 +65,7 @@ public:
         out << "fmt_g db \"%g\", 0            ; printf format: print a decimal number\n";
         out << "fmt_in_c db \" %c\", 0         ; scanf format: read a character (the space skips a leftover Enter)\n";
         out << "fmt_in_s db \"%255s\", 0       ; scanf format: read one word of up to 255 characters\n";
+        out << "fmt_in_f db \"%lf\", 0         ; scanf format: read a decimal number\n";
         out << data.str();
         out << "\nsection .bss\n";
         out << "retbuf resb 256              ; where a function leaves the string it returns\n";
@@ -643,7 +644,19 @@ private:
             body << "    call scanf\n";
             return;
         }
-        if (v.type != "int" && v.type != "char") {
+
+        if (v.type == "deci") {
+            if (stmt.index){
+                throw std::runtime_error("arrays of deci are not supported yet");
+            }
+            body << "    lea rdx, " << slotOf(v) << "      ; the address of " << stmt.name << "\n";
+            body << "    lea rcx, [rel fmt_in_f]\n";
+            body << "    call scanf\n";
+            return;
+        }
+
+        if (v.type != "int" && v.type != "char")
+        {
             throw std::runtime_error("Read only supports int and char variables so far");
         }
 
