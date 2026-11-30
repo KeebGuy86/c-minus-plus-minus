@@ -211,8 +211,6 @@ private:
 
     // Gives a new variable a slot on the stack. Every slot is 8 bytes, which is
     // plenty for an int and keeps everything lined up.
-    // Gives a new variable a slot on the stack. Every slot is 8 bytes, which is
-    // plenty for an int and keeps everything lined up.
     void allocate(const std::string& name, const std::string& type, int count = 0) {
         if (vars.count(name)) {
             throw std::runtime_error("variable '" + name + "' is already declared");
@@ -396,7 +394,13 @@ private:
 
         if (v.type == "deci") {
             if (stmt.index){
-                throw std::runtime_error("arrays of deci are not supported yet");
+                genDeci(*stmt.value);
+                int temp = newTemp();
+                body << "    movsd qword [rbp-" << temp << "], xmm0      ; save new decimal value\n";
+                std::string target = genElement(stmt.name, *stmt.index);
+                body << "    movsd xmm0, qword [rbp-" << temp << "]      ; restore decimal value\n";
+                body << "    movsd qword " << target << ", xmm0      ; " << stmt.name << "[...] = ...\n";
+                return;
             }
             genDeci(*stmt.value);
             body << "    movsd qword " << slotOf(v) << ", xmm0      ; " << stmt.name << " = ...\n";
@@ -645,19 +649,9 @@ private:
             return;
         }
 
-        if (v.type == "deci") {
-            if (stmt.index){
-                throw std::runtime_error("arrays of deci are not supported yet");
-            }
-            body << "    lea rdx, " << slotOf(v) << "      ; the address of " << stmt.name << "\n";
-            body << "    lea rcx, [rel fmt_in_f]\n";
-            body << "    call scanf\n";
-            return;
-        }
-
-        if (v.type != "int" && v.type != "char")
+        if (v.type != "int" && v.type != "char" && v.type != "string" && v.type != "deci")
         {
-            throw std::runtime_error("Read only supports int and char variables so far");
+            throw std::runtime_error("Read only supports int, char, string, and deci variables so far");
         }
 
         // 'target' is the assembly text for the memory we read into.
@@ -671,9 +665,13 @@ private:
             target = slotOf(v);
         }
 
-        // scanf writes only ONE byte for a character, so for a char we clear the whole
-        // slot first. That way the other bytes are 0 and the slot holds the
-        // character's code as an ordinary number.
+        if (v.type == "deci") {
+            body << "    lea rdx, " << target << "      ; the address of " << stmt.name << "\n";
+            body << "    lea rcx, [rel fmt_in_f]\n";
+            body << "    call scanf\n";
+            return;
+        }
+
         if (v.type == "char") {
             body << "    mov dword " << target << ", 0\n";
         }
@@ -822,12 +820,18 @@ private:
             return;
         }
         if (auto* ix = dynamic_cast<const IndexExpr*>(&node)) {
+            if (exprType(*ix) == "deci") {
+                throw std::runtime_error("a decimal array element can't be used where a whole number is needed");
+            }
             std::string element = genElement(ix->name, *ix->index);
             body << "    mov eax, dword " << element << "      ; read " << ix->name << "[...]\n";
             return;
         }
         if (auto* v = dynamic_cast<const NameExpr*>(&node)) {
             const Variable& var = lookup(v->name);
+            if (var.type == "deci") {
+                throw std::runtime_error("a decimal variable can't be used where a whole number is needed");
+            }
             if (var.type != "int" && var.type != "char" && var.type != "bool") {
                 throw std::runtime_error("only int, char and bool variables are supported so far");
             }
@@ -1138,6 +1142,13 @@ private:
     //------------Decimals ---------
 
     void genDeci(const Node& node) {
+        if (auto* ix = dynamic_cast<const IndexExpr*>(&node)) {
+            if (exprType(*ix) == "deci") {
+                std::string element = genElement(ix->name, *ix->index);
+                body << "    movsd xmm0, qword " << element << "      ; read decimal array element " << ix->name << "[...]\n";
+                return;
+            }
+        }
         if (exprType(node) != "deci"){
             genExpr(node);
             body << "    cvtsi2sd xmm0, eax       ; ...converted to a decimal in XMM0\n";
@@ -1155,24 +1166,58 @@ private:
     }
 
     void genDeciDecl(const VarDecl& decl){
-        for (const Declname& n : decl.names){
-            if (!n.size.empty()) throw std::runtime_error("arrays of decimals are not supported yet");
-        }
-        if (dynamic_cast<const ArrayInit*>(decl.init.get())){
-            throw std::runtime_error("arrays of deci are not supported yet");
-        }
-
-        if (decl.init){
-            genDeci(*decl.init);
+        const ArrayInit* list = dynamic_cast<const ArrayInit*>(decl.init.get());
+        if (list) {
+            for (const auto& item : list->items) {
+                if (exprType(*item) != "deci" && exprType(*item) != "int") {
+                    throw std::runtime_error("an array of decimals can only be started with numbers");
+                }
+            }
         }
 
         for (const Declname& n : decl.names){
-            allocate(n.name, "deci");
-            if (decl.init) {
-                body << "    movsd qword " << slotOf(lookup(n.name)) << ", xmm0      ; " << n.name << "\n";
-            } else {
-                // With no starting value, a decimal starts at 0.0 (all its bits are zero).
-                body << "    mov qword " << slotOf(lookup(n.name)) << ", 0      ; " << n.name << " starts at 0.0\n";
+            if (n.size.empty()) {
+                // ----- a plain decimal -----
+                allocate(n.name, "deci");
+                if (decl.init) {
+                    if (list) throw std::runtime_error("a single decimal cannot be initialized with a list");
+                    genDeci(*decl.init);
+                    body << "    movsd qword " << slotOf(lookup(n.name)) << ", xmm0      ; " << n.name << "\n";
+                } else {
+                    body << "    mov qword " << slotOf(lookup(n.name)) << ", 0      ; " << n.name << " starts at 0.0\n";
+                }
+                continue;
+            }
+
+            // ----- an array of decimals -----
+            int count = std::stoi(n.size);
+            if (count <= 0) {
+                throw std::runtime_error("the array '" + n.name + "' needs a size of at least 1");
+            }
+            allocate(n.name, "deci", count);
+            const Variable& arr = lookup(n.name);
+
+            // Every element starts at 0.0. A small loop clears them.
+            std::string loop = newLabel();
+            body << "    mov ecx, " << count << "              ; clear the decimal array " << n.name << "\n";
+            body << loop << ":\n";
+            body << "    mov qword [rbp + rcx*8 - " << (arr.offset + 8) << "], 0\n";
+            body << "    sub ecx, 1\n";
+            body << "    jnz " << loop << "\n";
+
+            if (list) {
+                if (static_cast<int>(list->items.size()) > count) {
+                    throw std::runtime_error("more starting values than the array '" + n.name +
+                                             "' has room for");
+                }
+                for (size_t i = 0; i < list->items.size(); i++) {
+                    genDeci(*list->items[i]);
+                    body << "    movsd qword " << elementSlot(arr, static_cast<int>(i) + 1)
+                         << ", xmm0      ; " << n.name << "[" << i + 1 << "]\n";
+                }
+            } else if (decl.init) {
+                genDeci(*decl.init);
+                body << "    movsd qword " << elementSlot(arr, count) << ", xmm0      ; " << n.name << "[" << count << "]\n";
             }
         }
     }
